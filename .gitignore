@@ -1,7 +1,15 @@
-# Publish only the application and its build inputs; keep local research intact.
+# Keep local research private. Include only the app, build inputs, firmware and README assets.
 /*
 !/.gitignore
 !/README.md
+!/media/
+/media/*
+!/media/control-center.gif
+!/media/stock-firmware.gif
+!/firmware/
+/firmware/*
+!/firmware/README.md
+!/firmware/M-B8000SGZA-*.bin
 !/project.yml
 !/ddc-key.swift
 !/build-app.sh
