@@ -1,8 +1,8 @@
 cask "eye-saver" do
-  version "1.0.3"
-  sha256 "e13485cbf991be9b9798d74d07ea6d31633d0c1776737e661823a29d32842f9d"
+  version "1.3.0"
+  sha256 "c4af5b7d1c37c475722ea35bcd9846c5c1bdba4522451573b52b2fe87e15794f"
 
-  url "https://github.com/anonimizerme/eye-saver/releases/download/v#{version}/EyeSaver-#{version}-arm64.zip"
+  url "https://github.com/anonimizerme/eye-saver/releases/download/v#{version}/EyeSaver-#{version}-arm64.pkg"
   name "Eye Saver"
   desc "Cycle the native Eye Saver mode on a Samsung S27B80P monitor"
   homepage "https://github.com/anonimizerme/eye-saver"
@@ -10,77 +10,32 @@ cask "eye-saver" do
   depends_on arch: :arm64
   depends_on macos: :golden_gate
 
-  app_path = "#{Dir.home}/Applications/EyeSaver.app"
-  staged_app = "#{staged_path}/EyeSaver.app"
-
-  app "EyeSaver.app", target: app_path
-
-  preflight_steps do
-    run "/bin/bash", args: ["-c", <<~'SHELL', "eye-saver-preflight", app_path, staged_app], writable_paths: [app_path]
-      set -euo pipefail
-      if /usr/bin/pgrep -u "$(/usr/bin/id -u)" -x ddc-key >/dev/null; then
-        echo "Wait for the active monitor command to finish before installing Eye Saver." >&2
-        exit 1
-      fi
-      if [[ -e /Applications/EyeSaver.app || -L /Applications/EyeSaver.app ]]; then
-        echo "Another EyeSaver.app exists in /Applications. Use the migration script before installing." >&2
-        exit 1
-      fi
-      if [[ -e "$1" || -L "$1" ]]; then
-        if [[ ! -d "$1" || -n "$(/bin/ls -A "$1")" ]]; then
-          echo "An existing EyeSaver.app must be migrated before Homebrew can manage it." >&2
-          exit 1
-        fi
-      fi
-      identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$2/Contents/Info.plist")
-      if [[ "$identifier" != local.eyesaver.app ]]; then
-        echo "The release app does not have the Eye Saver bundle identifier." >&2
-        exit 1
-      fi
-      /usr/bin/codesign --verify --deep --strict "$2"
-      identity=$(/usr/bin/codesign -dvv "$2" 2>&1)
-      if ! /usr/bin/grep -Eq '^Authority=(Apple Development:|Developer ID Application:)' <<< "$identity"; then
-        echo "Eye Saver requires an Apple-signed release; ad-hoc builds cannot be installed by this cask." >&2
-        exit 1
-      fi
-      if /usr/bin/pgrep -u "$(/usr/bin/id -u)" -x ddc-key >/dev/null; then
-        echo "A monitor command started during validation. Wait and try again." >&2
-        exit 1
-      fi
-      /usr/bin/pkill -u "$(/usr/bin/id -u)" -x EyeSaver || true
-      /usr/bin/pkill -u "$(/usr/bin/id -u)" -x EyeSaverControl || true
-    SHELL
-  end
-
-  postflight_steps do
-    run "/bin/bash", args: ["-c", <<~'SHELL', "eye-saver-register", app_path], writable_paths: [app_path]
-      set -euo pipefail
-      /usr/bin/codesign --verify --deep --strict "$1"
-      # Register the containing app; macOS discovers its embedded extension automatically.
-      # Explicit pluginkit registration is blocked by Homebrew's hook sandbox.
-      /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted "$1"
-    SHELL
-  end
+  # Homebrew's pkg stanza chooses the system volume. Eye Saver installs per user.
+  installer script: {
+    executable: "/usr/sbin/installer",
+    args:       ["-pkg", "#{staged_path}/EyeSaver-#{version}-arm64.pkg", "-target", "CurrentUserHomeDirectory"],
+  }
 
   uninstall_preflight_steps do
-    run "/bin/bash", args: ["-c", <<~'SHELL', "eye-saver-unregister", app_path], writable_paths: [app_path]
-      set -euo pipefail
+    run "/bin/bash", args: ["-c", <<~'SHELL']
       if /usr/bin/pgrep -u "$(/usr/bin/id -u)" -x ddc-key >/dev/null; then
         echo "Wait for the active monitor command to finish before removing or upgrading Eye Saver." >&2
         exit 1
       fi
       /usr/bin/pkill -u "$(/usr/bin/id -u)" -x EyeSaver || true
       /usr/bin/pkill -u "$(/usr/bin/id -u)" -x EyeSaverControl || true
-      if [[ -d "$1" ]]; then
-        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$1" >/dev/null 2>&1 || true
-      fi
     SHELL
   end
 
+  uninstall script: {
+    executable:   "/usr/sbin/pkgutil",
+    args:         ["--volume", Dir.home, "--forget", "local.eyesaver.pkg"],
+    must_succeed: false,
+  }, trash: "#{Dir.home}/Applications/EyeSaver.app"
+
   caveats <<~EOS
     Eye Saver is installed in ~/Applications/EyeSaver.app.
-    Open it once, then add Eye Saver using Control Center's Edit Controls gallery.
+    Add Eye Saver using Control Center's Edit Controls gallery.
     Close the monitor's menu before switching modes.
-    #{"This prerelease uses Apple Development signing without notarization. macOS may require explicit approval on first launch." if version.to_s.include?("-")}
   EOS
 end
