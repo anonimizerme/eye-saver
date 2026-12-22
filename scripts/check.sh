@@ -8,12 +8,13 @@ build_dir=${BUILD_DIR:-.build-app}
 mkdir -p "$build_dir/Checks"
 xcrun swiftc -parse-as-library -target arm64-apple-macos27.0 \
   -module-cache-path "$build_dir/ModuleCache" \
-  App/Shared/MonitorSupport.swift App/Shared/DDCSequence.swift \
+  App/Shared/MonitorSupport.swift App/Shared/EyeSaverMode.swift App/Shared/DDCSequence.swift \
   App/Tests/MonitorSupportChecks.swift -o "$build_dir/Checks/MonitorSupportChecks"
 "$build_dir/Checks/MonitorSupportChecks"
 xcrun swiftc -parse-as-library -target arm64-apple-macos27.0 \
   -module-cache-path "$build_dir/ModuleCache" \
-  App/Shared/CycleRunner.swift App/Tests/CycleRunnerChecks.swift \
+  App/Shared/MonitorSupport.swift App/Shared/EyeSaverMode.swift App/Shared/CycleRunner.swift \
+  App/Shared/ControlMode.swift App/Tests/CycleRunnerChecks.swift \
   -o "$build_dir/Checks/CycleRunnerChecks"
 "$build_dir/Checks/CycleRunnerChecks"
 python3 scripts/test_release.py

@@ -8,7 +8,7 @@ if [[ $# -gt 1 || ($# -eq 1 && "$1" != "--helper-only") ]]; then
 fi
 [[ $(uname -m) == arm64 ]] || { echo "Eye Saver requires Apple Silicon." >&2; exit 1; }
 xcode_version=$(xcodebuild -version | awk '/^Xcode / { print $2 }')
-[[ "$xcode_version" == 27.2* ]] || { echo "Select Xcode 27.2 before building (found $xcode_version)." >&2; exit 1; }
+[[ "$xcode_version" =~ ^27\.[23](\.|$) ]] || { echo "Select Xcode 27.2 or 27.3 before building (found $xcode_version)." >&2; exit 1; }
 
 build_dir=${BUILD_DIR:-.build-app}
 [[ "$build_dir" == /* ]] || build_dir="$PWD/$build_dir"
@@ -17,7 +17,7 @@ xcrun swiftc -target arm64-apple-macos27.0 \
   -module-cache-path "$build_dir/ModuleCache" \
   -I Vendor/AppleSiliconDDC/Sources/AppleSiliconDDCObjC/AppleSiliconDDC \
   Vendor/AppleSiliconDDC/Sources/AppleSiliconDDC/AppleSiliconDDC.swift \
-  App/Shared/MonitorSupport.swift App/Shared/DDCSequence.swift ddc-key.swift \
+  App/Shared/MonitorSupport.swift App/Shared/EyeSaverMode.swift App/Shared/DDCSequence.swift ddc-key.swift \
   -framework CoreDisplay -framework IOKit -framework CoreGraphics \
   -o "$build_dir/ddc-key"
 "$build_dir/ddc-key" --self-test
