@@ -11,12 +11,14 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("update_cask", ROOT / "scripts/update-cask.py")
 UPDATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(UPDATE)
 TEMPLATE = (ROOT / "Casks/eye-saver.rb.in").read_text()
+PKG_TEMPLATE = (ROOT / "Casks/eye-saver.pkg.rb.in").read_text()
 
 
 class CaskChecks(unittest.TestCase):
@@ -36,6 +38,7 @@ class CaskChecks(unittest.TestCase):
         digest = hashlib.sha256(archive).hexdigest()
         asset = "EyeSaver-1.0.1-arm64.zip"
         url = f"https://github.com/anonimizerme/eye-saver/releases/download/v1.0.1/{asset}"
+        installer_checksum_url = url.removesuffix(".zip") + ".pkg.sha256"
         previous = UPDATE.render_cask(TEMPLATE, "1.0.0", "a" * 64)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -49,7 +52,8 @@ class CaskChecks(unittest.TestCase):
                                                (digest, asset, None)]:
                 with self.subTest(error=error):
                     manifest = f"{checksum}  {filename}\n".encode()
-                    with patch.object(UPDATE, "urlopen", side_effect=[io.BytesIO(manifest), io.BytesIO(archive)]) as request:
+                    missing_installer = HTTPError(installer_checksum_url, 404, "Not Found", None, None)
+                    with patch.object(UPDATE, "urlopen", side_effect=[missing_installer, io.BytesIO(manifest), io.BytesIO(archive)]) as request:
                         if error:
                             with self.assertRaisesRegex(ValueError, error):
                                 UPDATE.update_cask(root, "1.0.1", None)
@@ -57,7 +61,27 @@ class CaskChecks(unittest.TestCase):
                         else:
                             UPDATE.update_cask(root, "1.0.1", None)
                             self.assertEqual(cask.read_text(), UPDATE.render_cask(TEMPLATE, "1.0.1", digest))
-                            self.assertEqual([call.args[0] for call in request.call_args_list], [url + ".sha256", url])
+                            self.assertEqual([call.args[0] for call in request.call_args_list], [installer_checksum_url, url + ".sha256", url])
+
+    def test_production_cask_pins_the_verified_installer(self):
+        package = b"signed installer"
+        digest = hashlib.sha256(package).hexdigest()
+        asset = "EyeSaver-1.0.3-arm64.pkg"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cask = root / "Casks/eye-saver.rb"
+            cask.parent.mkdir()
+            previous = UPDATE.render_cask(TEMPLATE, "1.0.2", "a" * 64)
+            cask.write_text(previous)
+            (cask.parent / "eye-saver.pkg.rb.in").write_text(PKG_TEMPLATE)
+            manifest = f"{digest}  {asset}\n".encode()
+            with patch.object(UPDATE, "urlopen", side_effect=[io.BytesIO(manifest), io.BytesIO(b"corrupt")]):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    UPDATE.update_cask(root, "1.0.3", None, installer=True)
+            self.assertEqual(cask.read_text(), previous)
+            with patch.object(UPDATE, "urlopen", side_effect=[io.BytesIO(manifest), io.BytesIO(package)]):
+                UPDATE.update_cask(root, "1.0.3", None, installer=True)
+            self.assertEqual(cask.read_text(), UPDATE.render_cask(PKG_TEMPLATE, "1.0.3", digest))
 
     def test_older_release_does_not_replace_current_pin(self):
         self.assertLess(UPDATE.version_order("1.1.0-rc.2"), UPDATE.version_order("1.1.0-rc.10"))

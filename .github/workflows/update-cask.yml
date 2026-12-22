@@ -8,6 +8,9 @@ on:
       tag:
         type: string
         required: true
+      pkg:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
@@ -31,15 +34,18 @@ jobs:
         with:
           ref: main
 
-      - name: Verify the public ZIP and update the cask
+      - name: Verify the public release asset and update the cask
         env:
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          REQUIRE_PKG: ${{ inputs.pkg }}
         run: |
           if [[ "$RELEASE_TAG" != v* ]]; then
             echo "Expected a published tag beginning with v." >&2
             exit 1
           fi
-          python3 scripts/update-cask.py -- "${RELEASE_TAG#v}"
+          arguments=()
+          if [[ "$REQUIRE_PKG" == true ]]; then arguments+=(--pkg); fi
+          python3 scripts/update-cask.py "${arguments[@]}" -- "${RELEASE_TAG#v}"
 
       - name: Commit the updated cask to main
         run: |

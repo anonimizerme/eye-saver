@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the cask to an explicitly chosen public release ZIP and SHA-256."""
+"""Pin the cask to a verified public release installer or ZIP."""
 
 import argparse
 import hashlib
@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from release import configuration
@@ -15,7 +16,7 @@ from release import configuration
 def render_cask(template: str, version: str, checksum: str) -> str:
     configuration(version, "production")
     if not re.fullmatch(r"[0-9a-fA-F]{64}", checksum) or checksum == "0" * 64:
-        raise ValueError("Use the actual release ZIP's 64-character SHA-256, not a placeholder.")
+        raise ValueError("Use the release asset's actual 64-character SHA-256.")
     if template.count("@VERSION@") != 1 or template.count("@SHA256@") != 1:
         raise ValueError("The cask template must contain exactly one version and checksum placeholder.")
     return template.replace("@VERSION@", version).replace("@SHA256@", checksum.lower())
@@ -28,11 +29,15 @@ def version_order(version):
     return tuple(map(int, base.split("."))), not prerelease, identifiers
 
 
-def verified_checksum(release):
-    asset = release["asset"]
+def verified_checksum(release, asset, *, optional=False):
     url = f"https://github.com/anonimizerme/eye-saver/releases/download/{release['tag']}/{asset}"
-    with urlopen(f"{url}.sha256", timeout=30) as response:
-        checksum = response.read(256).decode("ascii")
+    try:
+        with urlopen(f"{url}.sha256", timeout=30) as response:
+            checksum = response.read(256).decode("ascii")
+    except HTTPError as error:
+        if optional and error.code == 404:
+            return None
+        raise
     expected = re.fullmatch(r"([0-9a-fA-F]{64})  " + re.escape(asset) + r"\n?", checksum)
     if not expected:
         raise ValueError(f"The published checksum must name {asset}.")
@@ -46,21 +51,25 @@ def verified_checksum(release):
     return digest.hexdigest()
 
 
-def update_cask(root, version, checksum):
+def update_cask(root, version, checksum, *, installer=False):
     output = root / "Casks/eye-saver.rb"
     current = output.read_text() if output.exists() else ""
+    release = configuration(version, "production")
     if checksum is None:
-        release = configuration(version, "production")
         pinned = re.search(r'^  version "([^"]+)"$', current, re.MULTILINE)
         if not pinned:
             raise ValueError("Could not read the current cask version.")
         if version_order(version) < version_order(pinned[1]):
             print(f"v{version} is older than the cask's v{pinned[1]}; skipping update.")
             return
-        checksum = verified_checksum(release)
-        print(f"Verified public ZIP for v{version} against its published SHA-256.")
+        checksum = verified_checksum(release, release["installer_asset"], optional=not installer)
+        installer = checksum is not None
+        if not installer:
+            checksum = verified_checksum(release, release["asset"])
+        print(f"Verified public {'installer' if installer else 'ZIP'} for v{version} against its published SHA-256.")
 
-    content = render_cask((root / "Casks/eye-saver.rb.in").read_text(), version, checksum)
+    template = "eye-saver.pkg.rb.in" if installer else "eye-saver.rb.in"
+    content = render_cask((root / "Casks" / template).read_text(), version, checksum)
     if content == current:
         print(f"The cask already pins v{version} with this checksum.")
         return
@@ -78,10 +87,11 @@ def update_cask(root, version, checksum):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="Release version without the v prefix")
-    parser.add_argument("sha256", nargs="?", help="SHA-256 of the release ZIP (verify against GitHub if omitted)")
+    parser.add_argument("sha256", nargs="?", help="SHA-256 of the asset (verify against GitHub if omitted)")
+    parser.add_argument("--pkg", action="store_true", help="Require the signed .pkg format")
     args = parser.parse_args()
     try:
-        update_cask(Path(__file__).resolve().parent.parent, args.version, args.sha256)
+        update_cask(Path(__file__).resolve().parent.parent, args.version, args.sha256, installer=args.pkg)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

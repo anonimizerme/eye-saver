@@ -69,6 +69,9 @@ jobs:
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          INSTALLER_CERTIFICATE_BASE64: ${{ secrets.INSTALLER_CERTIFICATE_BASE64 }}
+          INSTALLER_P12_PASSWORD: ${{ secrets.INSTALLER_P12_PASSWORD }}
+          INSTALLER_SIGNING_IDENTITY: ${{ secrets.INSTALLER_SIGNING_IDENTITY }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
           SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
           DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
@@ -86,6 +89,12 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
           security import "$certificate" -P "$P12_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          if [[ "$SIGNING_MODE" == production ]]; then
+            installer_certificate="$RUNNER_TEMP/eyesaver-installer.p12"
+            printf '%s' "$INSTALLER_CERTIFICATE_BASE64" | base64 --decode > "$installer_certificate"
+            security import "$installer_certificate" -P "$INSTALLER_P12_PASSWORD" -T /usr/bin/productbuild -k "$keychain" >/dev/null
+            rm "$installer_certificate"
+          fi
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain"
           rm "$certificate"
@@ -114,19 +123,26 @@ jobs:
           ./scripts/build.sh
           ./scripts/check.sh
 
-      - name: Notarize every production release and staple its ticket
+      - name: Sign and notarize the production app and installer
         if: inputs.signing_mode == 'production'
         env:
           NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          INSTALLER_SIGNING_IDENTITY: ${{ secrets.INSTALLER_SIGNING_IDENTITY }}
+          INSTALLER_ASSET: ${{ steps.source.outputs.installer_asset }}
         run: |
           key="$RUNNER_TEMP/eyesaver-release-notary.p8"
           printf '%s' "$NOTARY_KEY_BASE64" | base64 --decode > "$key"
-          ditto -c -k --sequesterRsrc --keepParent .build-app/Build/Products/Release/EyeSaver.app .build-app/notarization-upload.zip
+          app=.build-app/Build/Products/Release/EyeSaver.app
+          ditto -c -k --sequesterRsrc --keepParent "$app" .build-app/notarization-upload.zip
           xcrun notarytool submit .build-app/notarization-upload.zip --key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait
-          xcrun stapler staple .build-app/Build/Products/Release/EyeSaver.app
-          xcrun stapler validate .build-app/Build/Products/Release/EyeSaver.app
+          xcrun stapler staple "$app"
+          mkdir -p .build-app/artifacts
+          installer=".build-app/artifacts/$INSTALLER_ASSET"
+          ./scripts/package-installer.sh "$app" "$installer"
+          xcrun notarytool submit "$installer" --key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait
+          xcrun stapler staple "$installer"
 
       - name: Verify app and extension versions, signature policy and versioned package
         env:
@@ -140,6 +156,8 @@ jobs:
           path: |
             .build-app/artifacts/${{ steps.source.outputs.asset }}
             .build-app/artifacts/${{ steps.source.outputs.asset }}.sha256
+            .build-app/artifacts/EyeSaver-*.pkg
+            .build-app/artifacts/EyeSaver-*.pkg.sha256
             .build-app/artifacts/release.json
           if-no-files-found: error
           compression-level: 0
@@ -152,7 +170,7 @@ jobs:
           if test -f "$RUNNER_TEMP/eyesaver-release-profiles"; then
             while IFS= read -r profile; do rm -f "$profile"; done < "$RUNNER_TEMP/eyesaver-release-profiles"
           fi
-          rm -f "$RUNNER_TEMP/eyesaver-release.p12" "$RUNNER_TEMP/eyesaver-release-notary.p8" "$RUNNER_TEMP/eyesaver-release-profiles"
+          rm -f "$RUNNER_TEMP/eyesaver-release.p12" "$RUNNER_TEMP/eyesaver-installer.p12" "$RUNNER_TEMP/eyesaver-release-notary.p8" "$RUNNER_TEMP/eyesaver-release-profiles"
           rm -f "$RUNNER_TEMP/HOST_PROFILE_SPECIFIER.provisionprofile" "$RUNNER_TEMP/HOST_PROFILE_SPECIFIER.plist"
           rm -f "$RUNNER_TEMP/CONTROL_PROFILE_SPECIFIER.provisionprofile" "$RUNNER_TEMP/CONTROL_PROFILE_SPECIFIER.plist"
 
@@ -190,3 +208,4 @@ jobs:
     uses: ./.github/workflows/update-cask.yml
     with:
       tag: v${{ inputs.version }}
+      pkg: ${{ inputs.signing_mode == 'production' }}

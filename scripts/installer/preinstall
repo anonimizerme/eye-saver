@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ "$EUID" == 0 || "$2" != "$HOME/Applications" ]]; then
+  echo "Install Eye Saver into the current user's Applications folder." >&2
+  exit 1
+fi
+if [[ -e /Applications/EyeSaver.app || -L /Applications/EyeSaver.app ]]; then
+  echo "Move the existing system-wide EyeSaver.app before installing." >&2
+  exit 1
+fi
+if /usr/bin/pgrep -u "$EUID" -x ddc-key >/dev/null; then
+  echo "Wait for the active monitor command to finish before installing Eye Saver." >&2
+  exit 1
+fi
+/usr/bin/pkill -u "$EUID" -x EyeSaver || true
+/usr/bin/pkill -u "$EUID" -x EyeSaverControl || true

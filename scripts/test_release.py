@@ -19,7 +19,10 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual((data["app_version"], data["tag"], data["asset"]),
                          ("1.0.0", "v1.0.0-beta.1", "EyeSaver-1.0.0-beta.1-arm64.zip"))
         self.assertTrue(data["prerelease"])
-        self.assertFalse(release.configuration("1.2.3", "production")["prerelease"])
+        self.assertEqual(data["installer_asset"], "")
+        production = release.configuration("1.2.3", "production")
+        self.assertFalse(production["prerelease"])
+        self.assertEqual(production["installer_asset"], "EyeSaver-1.2.3-arm64.pkg")
         for version in ("v1.0.0", "1.0", "01.0.0", "1.0.0+build", "1.0.0-01", "1.0.0-beta.01", "1.0.0\n", "1.0.0/../../bad"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 release.configuration(version, "production")
@@ -33,6 +36,10 @@ class ReleaseChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.signing_policy("production", credentials)
         credentials["SIGNING_IDENTITY"] = "Developer ID Application: Fixture"
+        with self.assertRaises(ValueError):
+            release.signing_policy("production", credentials)
+        credentials.update(INSTALLER_CERTIFICATE_BASE64="fixture", INSTALLER_P12_PASSWORD="fixture",
+                           INSTALLER_SIGNING_IDENTITY="Developer ID Installer: Fixture")
         release.signing_policy("production", credentials)
         del credentials["NOTARY_KEY_BASE64"]
         with self.assertRaises(ValueError):
@@ -72,10 +79,12 @@ class ReleaseChecks(unittest.TestCase):
         import json
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            metadata = release.configuration("1.0.0-beta.1", "development-preview")
-            metadata.update(commit="a" * 40, build_number="101", sha256=hashlib.sha256(b"fixture").hexdigest())
-            (root / metadata["asset"]).write_bytes(b"fixture")
-            (root / (metadata["asset"] + ".sha256")).write_text(f"{metadata['sha256']}  {metadata['asset']}\n")
+            metadata = release.configuration("1.0.0", "production")
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            metadata.update(commit="a" * 40, build_number="101", sha256=digest, installer_sha256=digest)
+            for asset in (metadata["asset"], metadata["installer_asset"]):
+                (root / asset).write_bytes(b"fixture")
+                (root / (asset + ".sha256")).write_text(f"{digest}  {asset}\n")
             file = root / "release.json"
             file.write_text(json.dumps(metadata))
             with patch.dict(release.os.environ, {"GITHUB_REPOSITORY": "fixture/repo"}), patch.object(release.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
@@ -93,8 +102,9 @@ class ReleaseChecks(unittest.TestCase):
                 if arguments[:3] == ["gh", "release", "download"]:
                     destination = Path(arguments[arguments.index("--dir") + 1])
                     destination.mkdir()
-                    (destination / metadata["asset"]).write_bytes(b"corrupt")
-                    (destination / (metadata["asset"] + ".sha256")).write_text("corrupt")
+                    for asset in root.glob("EyeSaver-*"):
+                        (destination / asset.name).write_bytes(asset.read_bytes())
+                    (destination / metadata["installer_asset"]).write_bytes(b"corrupt")
                 return subprocess.CompletedProcess(arguments, 1 if arguments[:3] == ["gh", "release", "view"] else 0)
 
             with patch.dict(release.os.environ, {"GITHUB_REPOSITORY": "fixture/repo"}), patch.object(release.subprocess, "run", side_effect=corrupt_download), patch.object(release, "remote_commit", return_value=metadata["commit"]):

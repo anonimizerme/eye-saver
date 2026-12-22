@@ -20,7 +20,8 @@ def configuration(version, mode):
     if mode == "development-preview" and not match[4]:
         raise ValueError("A development preview requires a prerelease version, such as 1.0.0-beta.1.")
     return {"version": version, "tag": f"v{version}", "app_version": ".".join(match.groups()[:3]),
-            "signing_mode": mode, "prerelease": bool(match[4]), "asset": f"EyeSaver-{version}-arm64.zip"}
+            "signing_mode": mode, "prerelease": bool(match[4]), "asset": f"EyeSaver-{version}-arm64.zip",
+            "installer_asset": f"EyeSaver-{version}-arm64.pkg" if mode == "production" else ""}
 
 
 def command(*args, cwd=None):
@@ -54,7 +55,8 @@ def check_versions(app, app_version, build_number):
 def signing_policy(mode, environment):
     required = ["BUILD_CERTIFICATE_BASE64", "P12_PASSWORD", "KEYCHAIN_PASSWORD", "SIGNING_IDENTITY", "DEVELOPMENT_TEAM"]
     if mode == "production":
-        required += ["NOTARY_KEY_BASE64", "NOTARY_KEY_ID", "NOTARY_ISSUER_ID"]
+        required += ["NOTARY_KEY_BASE64", "NOTARY_KEY_ID", "NOTARY_ISSUER_ID",
+                     "INSTALLER_CERTIFICATE_BASE64", "INSTALLER_P12_PASSWORD", "INSTALLER_SIGNING_IDENTITY"]
         prefix = "Developer ID Application:"
     elif mode == "development-preview":
         prefix = "Apple Development:"
@@ -64,6 +66,8 @@ def signing_policy(mode, environment):
         raise ValueError("Required signing credentials are missing. Production also requires notarization credentials; no test-signing fallback is allowed.")
     if not environment["SIGNING_IDENTITY"].startswith(prefix):
         raise ValueError(f"The selected release mode requires a {prefix} identity; no substitution is allowed.")
+    if mode == "production" and not environment["INSTALLER_SIGNING_IDENTITY"].startswith("Developer ID Installer:"):
+        raise ValueError("Production requires a Developer ID Installer identity for the .pkg.")
 
 
 def package(version, mode, commit, build_number):
@@ -96,6 +100,12 @@ def package(version, mode, commit, build_number):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (artifacts / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n")
     result.update(commit=commit, build_number=build_number, sha256=digest)
+    if result["installer_asset"]:
+        installer = artifacts / result["installer_asset"]
+        subprocess.run(["xcrun", "stapler", "validate", str(installer)], check=True)
+        subprocess.run(["spctl", "--assess", "--type", "install", str(installer)], check=True)
+        result["installer_sha256"] = hashlib.sha256(installer.read_bytes()).hexdigest()
+        (artifacts / f"{installer.name}.sha256").write_text(f"{result['installer_sha256']}  {installer.name}\n")
     (artifacts / "release.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
 
@@ -122,10 +132,16 @@ def publish(metadata_path, draft):
     if any(data.get(key) != value for key, value in expected.items()) or not re.fullmatch(r"[0-9a-f]{40}", data["commit"]):
         raise ValueError("Invalid release metadata.")
     root = metadata_path.parent
-    archive = root / data["asset"]
-    checksum = root / f"{archive.name}.sha256"
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != data["sha256"] or checksum.read_text() != f"{data['sha256']}  {archive.name}\n":
-        raise ValueError("Release artifact checksum mismatch.")
+    artifacts = [(data["asset"], data["sha256"])]
+    if data["installer_asset"]:
+        artifacts.append((data["installer_asset"], data["installer_sha256"]))
+    files = []
+    for name, digest in artifacts:
+        archive = root / name
+        checksum = root / f"{name}.sha256"
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest or checksum.read_text() != f"{digest}  {name}\n":
+            raise ValueError("Release artifact checksum mismatch.")
+        files.extend((archive, checksum))
     repo = os.environ["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Invalid repository.")
@@ -142,19 +158,21 @@ def publish(metadata_path, draft):
         raise ValueError("The remote tag points to another commit; it will not be moved.")
     preview = data["signing_mode"] == "development-preview"
     notes = ("Development preview signed with Apple Development; not notarized. This is a test build, not a Developer ID distribution. Control Center acceptance on other Macs is not guaranteed.\n\n"
-             if preview else "Signed with Developer ID Application and notarized by Apple.\n\n")
-    notes += f"Apple Silicon · macOS 27+ · Samsung S27B80P / ViewFinity S80PB\n\nSource commit: `{data['commit']}`\n\nSHA-256: `{data['sha256']}`\n"
+             if preview else "The app and per-user installer are Developer ID signed and notarized by Apple.\n\n")
+    notes += f"Apple Silicon · macOS 27+ · Samsung S27B80P / ViewFinity S80PB\n\nSource commit: `{data['commit']}`\n\n"
+    notes += "".join(f"- `{name}` SHA-256 `{digest}`\n" for name, digest in artifacts)
     with tempfile.TemporaryDirectory(prefix="eyesaver-release-") as temporary:
         notes_path = Path(temporary) / "notes.md"
         notes_path.write_text(notes)
-        arguments = ["gh", "release", "create", tag, str(archive), str(checksum), "--repo", repo,
+        arguments = ["gh", "release", "create", tag, *map(str, files), "--repo", repo,
                      "--verify-tag", "--target", data["commit"], "--title", f"Eye Saver {data['version']}", "--notes-file", str(notes_path), "--draft"]
         if data["prerelease"]:
             arguments += ["--prerelease", "--latest=false"]
         subprocess.run(arguments, check=True)
         downloaded = Path(temporary) / "downloaded"
-        subprocess.run(["gh", "release", "download", tag, "--repo", repo, "--dir", str(downloaded), "--pattern", archive.name, "--pattern", checksum.name], check=True)
-        if hashlib.sha256((downloaded / archive.name).read_bytes()).hexdigest() != data["sha256"] or (downloaded / checksum.name).read_bytes() != checksum.read_bytes():
+        patterns = [argument for file in files for argument in ("--pattern", file.name)]
+        subprocess.run(["gh", "release", "download", tag, "--repo", repo, "--dir", str(downloaded), *patterns], check=True)
+        if any((downloaded / file.name).read_bytes() != file.read_bytes() for file in files):
             raise ValueError("Uploaded assets failed download verification; release remains a draft.")
     if remote_commit(repo, tag) != data["commit"]:
         raise ValueError("Release tag changed unexpectedly; release remains a draft.")
@@ -190,7 +208,7 @@ def main():
         print(json.dumps(data, indent=2))
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
-                for key in ("commit", "app_version", "tag", "asset"):
+                for key in ("commit", "app_version", "tag", "asset", "installer_asset"):
                     stream.write(f"{key}={data[key]}\n")
     elif args.command == "signing-policy":
         signing_policy(args.mode, os.environ)
